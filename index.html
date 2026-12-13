@@ -37,6 +37,9 @@ button:disabled{opacity:.5;cursor:default}
 #list .km{font-size:20px;font-weight:800}
 #list .meta{grid-column:2;font-size:12px;color:var(--sub)}
 #acts{margin-top:12px;display:none}
+.chk{display:flex;gap:10px;align-items:flex-start;color:var(--ink);font-size:14px;margin:16px 0 0;cursor:pointer}
+.chk input{width:20px;height:20px;margin:1px 0 0;accent-color:var(--ac);flex:none}
+.chk small{display:block;color:var(--sub);font-size:12px}
 .note{font-size:11px;color:var(--sub);margin-top:18px;line-height:1.6}
 .note a{color:var(--sub)}
 .pin{background:var(--ac);color:#fff;border:3px solid #fff;border-radius:50%;display:grid;place-items:center;font:800 13px system-ui;box-shadow:0 2px 6px rgba(0,0,0,.4)}
@@ -103,6 +106,8 @@ button:disabled{opacity:.5;cursor:default}
     <label for="count">候補数 <span class="val" id="countv"></span></label>
     <input id="count" type="range" min="1" max="5" step="1" value="3">
 
+    <label class="chk"><input id="avoid" type="checkbox" checked><span>同じ道を通らない<small>行き止まりでの折り返しを取り除き、重複の少ないルートを優先します</small></span></label>
+
     <button id="gen" class="primary" type="button" disabled>コースを生成</button>
     <div id="status"></div>
 
@@ -148,23 +153,36 @@ const LoopCore = (() => {
     };
   }
 
-  async function buildCandidate({ geo, route, start, dir, D, n, rot, calib, tol = 0.04, maxIt = 4, isCancelled }) {
-    const unit = polyLen(1, n);
-    let r = D / (unit * calib.get()), best = null, calls = 0, prev = null;
-    for (let it = 0; it < maxIt; it++) {
-      const res = await route(loopPoints(geo, start, dir, r, n, rot));
+  async function buildCandidate({ geo, route, start, dir, D, n, rot, calib, tol = 0.04, maxIt = 4,
+                                  avoid = false, maxOverlap = 0.03, post, measure, isCancelled }) {
+    const unit = polyLen(1, n), W = avoid ? 2 : 0.6;
+    const twists = avoid ? [18, -18, 36, -36] : [];
+    let r = D / (unit * calib.get()), best = null, calls = 0, prev = null, t = 0, tw = 0;
+    for (let it = 0; it < maxIt + twists.length; it++) {
+      const d = dir + tw;
+      let res = await route(loopPoints(geo, start, d, r, n, rot));
       calls++;
       if (isCancelled()) throw Object.assign(new Error('cancelled'), { cancelled: true });
-      const ratio = res.dist / polyLen(r, n);
-      calib.add(ratio);
-      const err = (res.dist - D) / D;
-      if (!best || Math.abs(err) < Math.abs(best.err)) best = { ...res, err, dir };
-      if (Math.abs(err) < tol) break;
-      // 2点目以降は「半径→実距離」の割線（セカント法）で、1点目は実測迂回率から逆算
-      let nr = D / (unit * ratio);
+      const rawDist = res.dist;
+      if (avoid && post) res = post(res);
+      calib.add(rawDist / polyLen(r, n));
+      const err = (res.dist - D) / D, ov = measure ? measure(res.path) : 0;
+      const score = Math.abs(err) + ov * W;
+      if (!best || score < best.score) best = { ...res, err, overlap: ov, score, dir: (d + 360) % 360 };
+      const distOk = Math.abs(err) < tol;
+      if (distOk && (!avoid || ov <= maxOverlap)) break;
+      if (distOk || (avoid && it >= maxIt - 1 && t < twists.length && ov > maxOverlap)) {
+        // 距離は合ったが同じ道が残る → 経由点の配置を少し回して別の道を探す（半径はそのまま）
+        if (t >= twists.length) break;
+        tw = twists[t++]; prev = null;
+        continue;
+      }
+      if (!avoid && it >= maxIt - 1) break;
+      // 距離合わせ：2点目以降はセカント法、1点目は実測の迂回率から逆算（ひげを削った後の距離で計算）
+      let nr = D / (unit * (res.dist / polyLen(r, n)));
       if (prev && Math.abs(res.dist - prev.dist) > 1) {
-        const s = prev.r + (D - prev.dist) * (r - prev.r) / (res.dist - prev.dist);
-        if (s > 0) nr = s;
+        const sc = prev.r + (D - prev.dist) * (r - prev.r) / (res.dist - prev.dist);
+        if (sc > 0) nr = sc;
       }
       prev = { r, dist: res.dist };
       r = Math.min(r * 2, Math.max(r * 0.5, nr));
@@ -186,20 +204,47 @@ const LoopCore = (() => {
     await Promise.all(Array.from({ length: Math.min(limit, dirs.length - 1) }, worker));
   }
 
+  // 同じ道を2回通る区間の割合（向きは問わない）
+  function overlapOf(path, latOf, lngOf, distFn) {
+    const seen = new Set(); let total = 0, dup = 0;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i];
+      const ka = latOf(a).toFixed(5) + ',' + lngOf(a).toFixed(5), kb = latOf(b).toFixed(5) + ',' + lngOf(b).toFixed(5);
+      if (ka === kb) continue;
+      const key = ka < kb ? ka + '|' + kb : kb + '|' + ka, len = distFn(a, b);
+      total += len;
+      if (seen.has(key)) dup += len; else seen.add(key);
+    }
+    return total ? dup / total : 0;
+  }
+
+  // 行き止まりに入って同じ道を引き返す「ひげ」を削除する。
+  // A→B→C→B→A のように直前の点へ戻る動きをスタックで打ち消すので、どれだけ奥まで入っても1回の走査で消える。
+  // 経由点を通らなくなるだけで、残る経路はつながったまま。距離は削った割合で補正する。
+  function trimSpurs(res, latOf, lngOf, distFn) {
+    const key = p => latOf(p).toFixed(5) + ',' + lngOf(p).toFixed(5);
+    const st = [], ks = [];
+    for (const p of res.path) {
+      const k = key(p);
+      if (ks.length && ks[ks.length - 1] === k) continue;
+      if (ks.length >= 2 && ks[ks.length - 2] === k) { st.pop(); ks.pop(); continue; }
+      st.push(p); ks.push(k);
+    }
+    if (st.length === res.path.length) return res;
+    const len = a => { let t = 0; for (let i = 1; i < a.length; i++) t += distFn(a[i - 1], a[i]); return t; };
+    const before = len(res.path);
+    return { ...res, path: st, dist: before ? res.dist * len(st) / before : res.dist, trimmed: true };
+  }
+
   // 経路の後処理を1回だけ行う：総距離・往復区間率・1kmごとの地点・等間隔サンプル
   function analyze(path, dist, latOf, lngOf, distFn) {
-    const seen = new Set(), km = [], cum = [0];
-    let total = 0, dup = 0, next = 1000;
+    const km = [], cum = [0];
+    let next = 1000;
+    // 経路の長さと表示距離の比で1km地点を補正
+    for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + distFn(path[i - 1], path[i]));
+    const scale = cum[cum.length - 1] ? dist / cum[cum.length - 1] : 1;
     for (let i = 1; i < path.length; i++) {
-      const a = path[i - 1], b = path[i], len = distFn(a, b);
-      cum.push(cum[i - 1] + len);
-      const ka = latOf(a).toFixed(5) + ',' + lngOf(a).toFixed(5), kb = latOf(b).toFixed(5) + ',' + lngOf(b).toFixed(5);
-      if (ka !== kb) {
-        const key = ka < kb ? ka + '|' + kb : kb + '|' + ka;
-        total += len;
-        if (seen.has(key)) dup += len; else seen.add(key);
-      }
-      while (cum[i] >= next && next < dist - 200) { km.push([next / 1000, b]); next += 1000; }
+      while (cum[i] * scale >= next && next < dist - 200) { km.push([next / 1000, path[i]]); next += 1000; }
     }
     const sample = k => {
       const T = cum[cum.length - 1], out = [];
@@ -207,7 +252,7 @@ const LoopCore = (() => {
       for (let s = 1; s <= k; s++) { const t = T * s / (k + 1); while (j < cum.length - 1 && cum[j] < t) j++; out.push(path[j]); }
       return out;
     };
-    return { overlap: total ? dup / total : 0, km, sample };
+    return { overlap: overlapOf(path, latOf, lngOf, distFn), km, sample };
   }
 
   // 同じ経由点の再計算を避けるキャッシュ（古いものから削除）
@@ -219,7 +264,7 @@ const LoopCore = (() => {
     };
   }
 
-  return { polyLen, loopPoints, makeCalib, buildCandidate, generate, analyze, makeCache };
+  return { polyLen, loopPoints, makeCalib, buildCandidate, generate, analyze, makeCache, overlapOf, trimSpurs };
 })();
 if (typeof module !== 'undefined') module.exports = LoopCore;
 
@@ -263,6 +308,7 @@ function save() {
     try {
       const o = { start: start && [start.lat, start.lng], zoom: map.getZoom() };
       FIELDS.forEach(k => o[k] = $(k).value);
+      o.avoid = $('avoid').checked;
       localStorage.setItem(KEY, JSON.stringify(o));
     } catch (e) {}
   }, 300);
@@ -272,6 +318,7 @@ function load() {
     const s = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (!s) return;
     FIELDS.forEach(k => { if (s[k] != null) $(k).value = s[k]; });
+    if (s.avoid != null) $('avoid').checked = s.avoid;
     if (s.start) { setStart(L.latLng(s.start[0], s.start[1])); map.setView(start, s.zoom || 15); }
   } catch (e) {}
 }
@@ -312,7 +359,7 @@ function syncLabels() {
   $('countv').textContent = $('count').value + ' 本';
 }
 ['dist', 'count'].forEach(id => $(id).addEventListener('input', () => { syncLabels(); save(); }));
-['dir', 'rot', 'shape', 'pace'].forEach(id => $(id).addEventListener('change', save));
+['dir', 'rot', 'shape', 'pace', 'avoid'].forEach(id => $(id).addEventListener('change', save));
 function paceSec() {
   const m = /^(\d{1,2}):(\d{1,2})$/.exec($('pace').value.trim());
   return m ? (+m[1]) * 60 + (+m[2]) : null;
@@ -345,14 +392,15 @@ let genId = 0, ctrl = null;
 async function route(wps) {
   const pts = [start, ...wps, start];
   const coords = pts.map(p => p.lng.toFixed(5) + ',' + p.lat.toFixed(5)).join(';');
-  const hit = cache.get(coords);
+  const ck = coords + ($('avoid').checked ? '|s' : '');
+  const hit = cache.get(ck);
   if (hit) return hit;
-  const res = await fetch(`https://routing.openstreetmap.de/routed-foot/route/v1/driving/${coords}?overview=full&geometries=geojson`, { signal: ctrl.signal });
+  const res = await fetch(`https://routing.openstreetmap.de/routed-foot/route/v1/driving/${coords}?overview=full&geometries=geojson${$('avoid').checked ? '&continue_straight=true' : ''}`, { signal: ctrl.signal });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const j = await res.json();
   if (j.code !== 'Ok' || !j.routes || !j.routes.length) throw new Error(j.message || j.code);
   const out = { dist: j.routes[0].distance, path: j.routes[0].geometry.coordinates.map(([x, y]) => [y, x]) };
-  cache.set(coords, out);
+  cache.set(ck, out);
   return out;
 }
 
@@ -379,12 +427,14 @@ $('gen').addEventListener('click', async () => {
   const t0 = performance.now();
   msg(`コース候補を計算中…（0 / ${dirs.length}）`);
   await LoopCore.generate({
+    avoid: $('avoid').checked,
+    post: res => LoopCore.trimSpurs(res, p => p[0], p => p[1], fastDist),
+    measure: path => LoopCore.overlapOf(path, p => p[0], p => p[1], fastDist),
     geo, route, start, D, n, rot, calib, dirs, limit: 2,
     isCancelled: () => my !== genId,
     onDone(c, idx) {
       c.color = COLORS[idx % COLORS.length];
       Object.assign(c, LoopCore.analyze(c.path, c.dist, p => p[0], p => p[1], fastDist));
-      c.score = Math.abs(c.err) + c.overlap * 0.6;
       calls += c.calls;
       cands.push(c);
       cands.sort((a, b) => a.score - b.score);
@@ -419,7 +469,7 @@ function renderList() {
     return `<li data-i="${i}" class="${c === selC ? 'on' : ''}">
       <span class="dot" style="background:${c.color}"></span>
       <span class="km">${km.toFixed(2)} km</span>
-      <span class="meta">${dirName(c.dir)}方向 ・ 目標比 ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% ・ 往復区間 ${(c.overlap * 100).toFixed(0)}%${ps ? ' ・ 予想 ' + fmtTime(km * ps) : ''}</span>
+      <span class="meta">${dirName(c.dir)}方向 ・ 目標比 ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% ・ ${c.overlap < 0.01 ? '同じ道なし' : '重複区間 ' + (c.overlap * 100).toFixed(0) + '%'}${c.trimmed ? ' ・ 折り返し除去' : ''}${ps ? ' ・ 予想 ' + fmtTime(km * ps) : ''}</span>
     </li>`;
   }).join('');
 }
