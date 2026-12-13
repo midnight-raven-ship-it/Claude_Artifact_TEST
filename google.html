@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>周回コースメーカー（Google マップ版）</title>
+<style>
+:root{--ink:#f3f4f6;--sub:#9aa1ad;--bg:#16181d;--card:#20232a;--line:#2e323b;--ac:#ff5a1f}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;font:15px/1.5 "Hiragino Sans","Noto Sans JP",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+#app{display:flex;height:100%}
+#map{flex:1;height:100%;background:#2a2d34}
+#panel{width:380px;height:100%;overflow-y:auto;padding:18px 18px 28px;background:var(--bg);border-left:1px solid var(--line)}
+@media(max-width:760px){#app{flex-direction:column}#map{flex:none;height:55%}#panel{width:100%;height:45%;border-left:0;border-top:1px solid var(--line)}}
+h1{font-size:22px;margin:0 0 2px}
+.lead{color:var(--sub);margin:0 0 14px;font-size:13px}
+label{display:block;font-size:13px;color:var(--sub);margin:12px 0 4px}
+.val{float:right;color:var(--ink);font-weight:700}
+input[type=range]{width:100%;accent-color:var(--ac);height:28px}
+select,input[type=text],input[type=password]{width:100%;font-size:16px;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{font:inherit;font-size:15px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 14px;cursor:pointer}
+button:hover{border-color:#4a505c}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+button.primary{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:700;width:100%;margin-top:16px}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row button{flex:1}
+.link{background:none;border:0;color:var(--sub);text-decoration:underline;min-height:32px;padding:0;font-size:12px}
+#start{font-size:13px;color:var(--sub);margin:8px 0 0}
+#status{min-height:22px;font-size:13px;color:var(--sub);margin:10px 0}
+#status.err{color:#ff8a8a}
+#list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+#list li{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px 12px;cursor:pointer;display:grid;grid-template-columns:14px 1fr;gap:4px 10px;align-items:center}
+#list li.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac) inset}
+#list .dot{width:14px;height:14px;border-radius:50%}
+#list .km{font-size:20px;font-weight:800}
+#list .meta{grid-column:2;font-size:12px;color:var(--sub)}
+#acts{margin-top:12px;display:none}
+.note{font-size:11px;color:var(--sub);margin-top:18px;line-height:1.6}
+.note a,#setup a{color:#ffb08f}
+#setup{position:fixed;inset:0;background:rgba(10,11,14,.92);display:none;place-items:center;padding:16px;z-index:10}
+#setup .box{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:22px;max-width:460px;width:100%}
+#setup h2{margin:0 0 8px;font-size:20px}
+#setup ol{padding-left:20px;font-size:13px;color:var(--sub);margin:8px 0 4px}
+.pin{width:30px;height:30px;background:var(--ac);color:#fff;border:3px solid #fff;border-radius:50%;display:grid;place-items:center;font:800 13px system-ui;box-shadow:0 2px 6px rgba(0,0,0,.4);transform:translateY(15px)}
+.km-tag{width:20px;height:20px;border-radius:50%;border:2px solid #fff;color:#fff;font:700 11px system-ui;display:grid;place-items:center;transform:translateY(10px)}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="map"></div>
+  <aside id="panel">
+    <h1>周回コースメーカー</h1>
+    <p class="lead">地図をタップしてスタート地点をピン止め → 距離を決めて生成</p>
+
+    <div class="row"><button id="locate" type="button">現在地をスタートに</button></div>
+    <p id="start">スタート地点：未設定</p>
+
+    <label for="dist">目標距離 <span class="val" id="distv"></span></label>
+    <input id="dist" type="range" min="1" max="30" step="0.5" value="5">
+
+    <div class="two">
+      <div>
+        <label for="dir">進む方向</label>
+        <select id="dir">
+          <option value="auto">おまかせ（全方位）</option>
+          <option value="0">北</option><option value="45">北東</option>
+          <option value="90">東</option><option value="135">南東</option>
+          <option value="180">南</option><option value="225">南西</option>
+          <option value="270">西</option><option value="315">北西</option>
+        </select>
+      </div>
+      <div>
+        <label for="rot">回り方</label>
+        <select id="rot"><option value="1">時計回り</option><option value="-1">反時計回り</option></select>
+      </div>
+    </div>
+
+    <div class="two">
+      <div>
+        <label for="shape">コース形状</label>
+        <select id="shape">
+          <option value="3">三角（シンプル）</option>
+          <option value="4" selected>四角（標準）</option>
+          <option value="5">五角（丸め）</option>
+        </select>
+      </div>
+      <div>
+        <label for="pace">ペース（分:秒/km）</label>
+        <input id="pace" type="text" value="6:00" inputmode="numeric">
+      </div>
+    </div>
+
+    <label for="count">候補数 <span class="val" id="countv"></span></label>
+    <input id="count" type="range" min="1" max="5" step="1" value="3">
+
+    <button id="gen" class="primary" type="button" disabled>コースを生成</button>
+    <div id="status"></div>
+
+    <ol id="list"></ol>
+
+    <div id="acts">
+      <div class="row">
+        <button id="gmap" type="button">Googleマップアプリで開く</button>
+        <button id="gpx" type="button">GPXを保存</button>
+      </div>
+    </div>
+
+    <p class="note">
+      地図・経路：Google Maps Platform（Maps JavaScript API ／ Routes API、徒歩モード）。<br>
+      生成コースは自動計算です。実際の通行可否・安全は現地で確認してください。<br>
+      <button id="resetKey" class="link" type="button">APIキーを変更する</button>
+    </p>
+  </aside>
+</div>
+
+<div id="setup">
+  <form class="box" id="keyForm">
+    <h2>Google Maps APIキーを入力</h2>
+    <p class="lead" style="margin:0">このアプリはあなた自身のAPIキーでGoogleマップを表示します。キーはこのブラウザ内にだけ保存されます。</p>
+    <ol>
+      <li><a href="https://console.cloud.google.com/google/maps-apis/" target="_blank" rel="noopener">Google Cloud コンソール</a>でプロジェクトを作成（請求先アカウントの登録が必要）</li>
+      <li>「Maps JavaScript API」と「Routes API」を有効化</li>
+      <li>「認証情報」でAPIキーを作成し、APIの制限を上記2つに絞る</li>
+    </ol>
+    <label for="keyIn">APIキー</label>
+    <input id="keyIn" type="password" autocomplete="off" placeholder="AIza...">
+    <button class="primary" type="submit">地図を読み込む</button>
+    <p id="keyErr" class="lead" style="color:#ff8a8a;margin:10px 0 0"></p>
+  </form>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const COLORS = ['#ff5a1f', '#2f80ed', '#27ae60', '#a259ff', '#f2c94c'];
+const KEY = 'loopCourseMakerG.v1', APIKEY = 'loopCourseMakerG.apikey';
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (e) {} }
+};
+
+let map, gm, Route, AdvancedMarkerElement, sph;
+let start = null, marker = null, cands = [], sel = -1, busy = false, drawn = [];
+
+// ---------- APIキー ----------
+function showSetup(err) {
+  $('setup').style.display = 'grid';
+  $('keyErr').textContent = err || '';
+  $('keyIn').value = store.get(APIKEY) || '';
+}
+$('keyForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const k = $('keyIn').value.trim();
+  if (!k) return;
+  store.set(APIKEY, k);
+  location.reload();
+});
+$('resetKey').addEventListener('click', () => showSetup());
+window.gm_authFailure = () => showSetup('APIキーが認証されませんでした。キー・有効化したAPI・請求設定・キーの制限（HTTPリファラー）を確認してください。');
+
+function loadGoogle(key) {
+  // Google公式のダイナミックライブラリローダー
+  (g=>{var h,a,k,p="The Google Maps JavaScript API",c="google",l="importLibrary",q="__ib__",m=document,b=window;b=b[c]||(b[c]={});var d=b.maps||(b.maps={}),r=new Set,e=new URLSearchParams,u=()=>h||(h=new Promise(async(f,n)=>{await (a=m.createElement("script"));e.set("libraries",[...r]+"");for(k in g)e.set(k.replace(/[A-Z]/g,t=>"_"+t[0].toLowerCase()),g[k]);e.set("callback",c+".maps."+q);a.src=`https://maps.${c}apis.com/maps/api/js?`+e;d[q]=f;a.onerror=()=>h=n(Error(p+" could not load."));a.nonce=m.querySelector("script[nonce]")?.nonce||"";m.head.append(a)}));d[l]?console.warn(p+" only loads once. Ignoring:",g):d[l]=(f,...n)=>r.add(f)&&u().then(()=>d[l](f,...n))})({key, v: "weekly", language: "ja", region: "JP"});
+}
+
+async function init() {
+  const key = store.get(APIKEY);
+  if (!key) return showSetup();
+  loadGoogle(key);
+  try {
+    gm = google.maps;
+    const [{ Map }, routes, markerLib, geometry] = await Promise.all([
+      gm.importLibrary('maps'), gm.importLibrary('routes'), gm.importLibrary('marker'), gm.importLibrary('geometry')
+    ]);
+    Route = routes.Route;
+    AdvancedMarkerElement = markerLib.AdvancedMarkerElement;
+    sph = geometry.spherical;
+    const saved = JSON.parse(store.get(KEY) || 'null');
+    map = new Map($('map'), {
+      center: { lat: 35.681, lng: 139.767 }, zoom: 14, mapId: 'DEMO_MAP_ID',
+      clickableIcons: false, streetViewControl: false, mapTypeControl: true, fullscreenControl: false,
+      gestureHandling: 'greedy'
+    });
+    map.addListener('click', e => { if (!busy) setStart(e.latLng); });
+    map.addListener('zoom_changed', save);
+    if (saved) {
+      ['dist', 'dir', 'rot', 'shape', 'pace', 'count'].forEach(k => { if (saved[k] != null) $(k).value = saved[k]; });
+      if (saved.start) { setStart(new gm.LatLng(saved.start[0], saved.start[1])); map.setCenter(start); map.setZoom(saved.zoom || 15); }
+    }
+    syncLabels();
+  } catch (e) {
+    console.error(e);
+    showSetup('Googleマップを読み込めませんでした：' + e.message);
+  }
+}
+
+// ---------- 保存 ----------
+function save() {
+  store.set(KEY, JSON.stringify({
+    start: start && [start.lat(), start.lng()], zoom: map && map.getZoom(),
+    dist: $('dist').value, dir: $('dir').value, rot: $('rot').value,
+    shape: $('shape').value, pace: $('pace').value, count: $('count').value
+  }));
+}
+
+// ---------- スタート地点 ----------
+function setStart(ll) {
+  start = new gm.LatLng(ll.lat(), ll.lng());
+  if (!marker) {
+    const el = document.createElement('div');
+    el.className = 'pin'; el.textContent = 'S';
+    marker = new AdvancedMarkerElement({ map, position: start, content: el, gmpDraggable: true, title: 'スタート', zIndex: 1000 });
+    marker.addListener('dragend', () => {
+      const p = marker.position;
+      setStart(new gm.LatLng(typeof p.lat === 'function' ? p.lat() : p.lat, typeof p.lng === 'function' ? p.lng() : p.lng));
+    });
+  } else marker.position = start;
+  $('start').textContent = `スタート地点：${start.lat().toFixed(5)}, ${start.lng().toFixed(5)}（ピンはドラッグで移動可）`;
+  $('gen').disabled = busy;
+  save();
+}
+
+$('locate').addEventListener('click', () => {
+  if (!map) return;
+  if (!navigator.geolocation) return msg('この環境では現在地を取得できません', true);
+  msg('現在地を取得中…');
+  navigator.geolocation.getCurrentPosition(
+    p => { setStart(new gm.LatLng(p.coords.latitude, p.coords.longitude)); map.setCenter(start); map.setZoom(15); msg('現在地をスタートに設定しました'); },
+    () => msg('現在地を取得できませんでした（位置情報の許可を確認してください）', true),
+    { enableHighAccuracy: true, timeout: 10000 }
+  );
+});
+
+// ---------- UI ----------
+function msg(t, err) { $('status').textContent = t; $('status').className = err ? 'err' : ''; }
+function syncLabels() {
+  $('distv').textContent = (+$('dist').value).toFixed(1) + ' km';
+  $('countv').textContent = $('count').value + ' 本';
+}
+['dist', 'count'].forEach(id => $(id).addEventListener('input', () => { syncLabels(); if (map) save(); }));
+['dir', 'rot', 'shape', 'pace'].forEach(id => $(id).addEventListener('change', () => { if (map) save(); }));
+function paceSec() {
+  const m = /^(\d{1,2}):(\d{1,2})$/.exec($('pace').value.trim());
+  return m ? (+m[1]) * 60 + (+m[2]) : null;
+}
+function fmtTime(sec) {
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return (h ? h + '時間' : '') + m + '分' + (h ? '' : String(s).padStart(2, '0') + '秒');
+}
+
+// ---------- 周回の経由点 ----------
+// スタートを円周上に置き、円の中心を「進む方向」に取り、円周上に n 個の経由点を等間隔配置
+function loopPoints(s, dir, r, n, rot) {
+  const c = sph.computeOffset(s, r, dir), back = dir + 180, pts = [];
+  for (let i = 1; i <= n; i++) pts.push(sph.computeOffset(c, r, back + rot * i * 360 / (n + 1)));
+  return pts;
+}
+// 同じ道を2回通る（往復）区間の割合
+function overlapRatio(path) {
+  const seen = new Set(); let total = 0, dup = 0;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i];
+    const ka = a.lat().toFixed(5) + ',' + a.lng().toFixed(5), kb = b.lat().toFixed(5) + ',' + b.lng().toFixed(5);
+    if (ka === kb) continue;
+    const key = ka < kb ? ka + '|' + kb : kb + '|' + ka, len = sph.computeDistanceBetween(a, b);
+    total += len;
+    if (seen.has(key)) dup += len; else seen.add(key);
+  }
+  return total ? dup / total : 0;
+}
+function samplePoints(path, k) {
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + sph.computeDistanceBetween(path[i - 1], path[i]));
+  const total = cum[cum.length - 1], out = [];
+  for (let j = 1; j <= k; j++) { const t = total * j / (k + 1); out.push(path[Math.max(0, cum.findIndex(c => c >= t))]); }
+  return out;
+}
+
+// ---------- Routes API ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function route(wps) {
+  const { routes } = await Route.computeRoutes({
+    origin: start, destination: start,
+    intermediates: wps.map(p => ({ location: p, via: true })),
+    travelMode: 'WALKING',
+    fields: ['distanceMeters', 'path']
+  });
+  if (!routes || !routes.length) throw new Error('ルートが見つかりません');
+  const r = routes[0];
+  return { dist: r.distanceMeters, path: r.path.map(p => new gm.LatLng(p.lat, p.lng)) };
+}
+
+async function buildCandidate(dir, D, n, rot) {
+  // 道路は直線より遠回りになるため、円周 ≒ 目標距離 / 1.3 から開始し、実距離で半径を補正
+  let r = D / (2 * Math.PI * 1.3), best = null;
+  for (let it = 0; it < 4; it++) {
+    const wps = loopPoints(start, dir, r, n, rot);
+    const res = await route(wps);
+    const err = (res.dist - D) / D;
+    if (!best || Math.abs(err) < Math.abs(best.err)) best = { ...res, err, dir };
+    if (Math.abs(err) < 0.04) break;
+    r *= Math.min(1.8, Math.max(0.55, D / res.dist));
+    await sleep(150);
+  }
+  best.overlap = overlapRatio(best.path);
+  best.score = Math.abs(best.err) + best.overlap * 0.6;
+  return best;
+}
+
+$('gen').addEventListener('click', async () => {
+  if (!start || busy) return;
+  busy = true; $('gen').disabled = true;
+  const D = +$('dist').value * 1000, n = +$('shape').value, rot = +$('rot').value, cnt = +$('count').value;
+  const dsel = $('dir').value;
+  let dirs;
+  if (dsel === 'auto') {
+    const off = Math.random() * 360;
+    dirs = Array.from({ length: cnt }, (_, i) => (off + i * 360 / cnt) % 360);
+  } else {
+    dirs = [0, -35, 35, -70, 70].slice(0, cnt).map(s => (+dsel + s + 360) % 360);
+  }
+  cands = []; sel = -1; clearDrawn(); renderList(); $('acts').style.display = 'none';
+  let fails = 0, lastErr = '';
+  for (let i = 0; i < dirs.length; i++) {
+    msg(`コース候補 ${i + 1} / ${dirs.length} を計算中…`);
+    try {
+      cands.push(await buildCandidate(dirs[i], D, n, rot));
+      cands.sort((a, b) => a.score - b.score);
+      cands.forEach((c, k) => c.color = COLORS[k % COLORS.length]);
+      select(0, i === 0);
+    } catch (e) { fails++; lastErr = e.message || String(e); console.warn(e); }
+  }
+  busy = false; $('gen').disabled = false;
+  if (!cands.length) msg('ルートを計算できませんでした（' + lastErr + '）。Routes API が有効か、キーの制限を確認してください。', true);
+  else msg(`${cands.length} 本のコースを生成しました${fails ? `（${fails} 本は失敗）` : ''}。リストか線をタップで切り替え。`);
+});
+
+// ---------- 描画 ----------
+function clearDrawn() { drawn.forEach(o => { if (o instanceof gm.Polyline) o.setMap(null); else o.map = null; }); drawn = []; }
+const dirName = d => ['北', '北東', '東', '南東', '南', '南西', '西', '北西'][Math.round(d / 45) % 8];
+function renderList() {
+  const ps = paceSec();
+  $('list').innerHTML = cands.map((c, i) => {
+    const km = c.dist / 1000, pct = c.err * 100;
+    return `<li data-i="${i}" class="${i === sel ? 'on' : ''}">
+      <span class="dot" style="background:${c.color}"></span>
+      <span class="km">${km.toFixed(2)} km</span>
+      <span class="meta">${dirName(c.dir)}方向 ・ 目標比 ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% ・ 往復区間 ${(c.overlap * 100).toFixed(0)}%${ps ? ' ・ 予想 ' + fmtTime(km * ps) : ''}</span>
+    </li>`;
+  }).join('');
+}
+$('list').addEventListener('click', e => { const li = e.target.closest('li'); if (li) select(+li.dataset.i, true); });
+$('pace').addEventListener('input', renderList);
+
+function select(i, fit) {
+  sel = i; clearDrawn();
+  cands.forEach((c, k) => {
+    if (k === i) return;
+    const pl = new gm.Polyline({ path: c.path, strokeColor: c.color, strokeOpacity: .4, strokeWeight: 4, map, zIndex: 1 });
+    pl.addListener('click', () => select(k, false));
+    drawn.push(pl);
+  });
+  const c = cands[i];
+  drawn.push(new gm.Polyline({ path: c.path, strokeColor: '#ffffff', strokeOpacity: .95, strokeWeight: 9, map, zIndex: 2 }));
+  drawn.push(new gm.Polyline({ path: c.path, strokeColor: c.color, strokeOpacity: 1, strokeWeight: 5.5, map, zIndex: 3 }));
+  // 1kmごとの目印
+  let acc = 0, next = 1000;
+  for (let k = 1; k < c.path.length; k++) {
+    acc += sph.computeDistanceBetween(c.path[k - 1], c.path[k]);
+    while (acc >= next && next < c.dist - 200) {
+      const el = document.createElement('div');
+      el.className = 'km-tag'; el.style.background = c.color; el.textContent = next / 1000;
+      const m = new AdvancedMarkerElement({ map, position: c.path[k], content: el, zIndex: 500 });
+      drawn.push(m);
+      next += 1000;
+    }
+  }
+  if (fit) {
+    const b = new gm.LatLngBounds();
+    c.path.forEach(p => b.extend(p));
+    map.fitBounds(b, 30);
+  }
+  $('acts').style.display = 'block';
+  renderList();
+}
+
+// ---------- 書き出し ----------
+$('gmap').addEventListener('click', () => {
+  const c = cands[sel]; if (!c) return;
+  const s = `${start.lat().toFixed(6)},${start.lng().toFixed(6)}`;
+  const w = samplePoints(c.path, 8).map(p => p.lat().toFixed(6) + ',' + p.lng().toFixed(6)).join('|');
+  window.open(`https://www.google.com/maps/dir/?api=1&origin=${s}&destination=${s}&travelmode=walking&waypoints=${encodeURIComponent(w)}`, '_blank', 'noopener');
+});
+$('gpx').addEventListener('click', () => {
+  const c = cands[sel]; if (!c) return;
+  const name = `周回コース ${(c.dist / 1000).toFixed(2)}km`;
+  const pts = c.path.map(p => `<trkpt lat="${p.lat().toFixed(6)}" lon="${p.lng().toFixed(6)}"></trkpt>`).join('\n');
+  const gpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="周回コースメーカー" xmlns="http://www.topografix.com/GPX/1/1">
+<metadata><name>${name}</name></metadata>
+<trk><name>${name}</name><trkseg>
+${pts}
+</trkseg></trk></gpx>`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([gpx], { type: 'application/gpx+xml' }));
+  a.download = `loop_${(c.dist / 1000).toFixed(1)}km.gpx`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+
+syncLabels();
+init();
+}
+</script>
+</body>
+</html>
