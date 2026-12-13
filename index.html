@@ -529,28 +529,39 @@ $('gpx').addEventListener('click', () => {
   const f = gpxFile(selC); download(f);
   hint(`<b>${f.name}</b> を保存しました。`);
 });
+// スマホ：共有シートで GPX を他のアプリへ（対応ブラウザのみ表示）
+const canShareFile = (() => { try { return !!(navigator.canShare && navigator.canShare({ files: [new File(['x'], 'a.gpx', { type: 'application/gpx+xml' })] })); } catch (e) { return false; } })();
+const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+async function shareFile(f) {
+  try { await navigator.share({ files: [f], title: f.name }); return true; }
+  catch (e) { if (e.name === 'AbortError') return true; download(f); return false; }
+}
 // Strava：API ではルートを作成できないため、GPX を保存してルート作成画面を開く
 $('toStrava').addEventListener('click', () => {
   if (!selC) return;
   const f = gpxFile(selC); download(f);
+  if (isMobile) {
+    return hint(`<b>Strava</b>：Strava のスマホアプリは GPX からのルート作成に対応していません。<br>保存した <b>${f.name}</b> を、パソコンのブラウザで <b>strava.com → マイルート → 新規ルート作成 → アップロード</b> から取り込んでください。<br>Garmin の時計で走るだけなら、iPhone から直接できる <b>Garmin Connect に登録</b> が便利です。`);
+  }
   window.open('https://www.strava.com/routes/new', '_blank', 'noopener');
   hint(`<b>Strava</b>：開いたルート作成画面でアップロードボタンを押し、保存された <b>${f.name}</b> を選んで保存してください（パソコンのWebブラウザで操作します）。<br>Strava と Garmin を連携済みなら、保存したルートは Garmin の端末にも同期されます。`);
 });
 // Garmin Connect：個人向けにコース送信APIは公開されていないため、GPX を保存してコース画面を開く
 $('toGarmin').addEventListener('click', () => {
   if (!selC) return;
-  const f = gpxFile(selC); download(f);
+  const f = gpxFile(selC);
+  if (isMobile && canShareFile) {
+    hint(`<b>Garmin Connect（iPhone）</b>：共有メニューで <b>Connect</b> を選び → コースの種類（ランニング）を選んで <b>保存</b>。そのあとコース画面の「…」→<b>デバイスに送信</b> で時計に転送できます。<br>一覧に Connect が出ないときは「"ファイル"に保存」を選び、ファイルアプリでその GPX を開いて共有ボタン → Connect を選んでください。`);
+    return shareFile(f);
+  }
+  download(f);
   window.open('https://connect.garmin.com/modern/courses', '_blank', 'noopener');
   hint(`<b>Garmin Connect</b>：開いたコース画面の「インポート」から <b>${f.name}</b> を選び、アクティビティの種類を「ランニング」にして保存。そのあと「デバイスに送信」で時計に転送できます。<br>※「データのインポート」（アクティビティ用）ではなく、コース画面から取り込んでください。`);
 });
-// スマホ：共有シートで GPX を他のアプリへ（対応ブラウザのみ表示）
-const canShareFile = (() => { try { return !!(navigator.canShare && navigator.canShare({ files: [new File(['x'], 'a.gpx', { type: 'application/gpx+xml' })] })); } catch (e) { return false; } })();
 $('share').hidden = !canShareFile;
 $('share').addEventListener('click', async () => {
   if (!selC) return;
-  const f = gpxFile(selC);
-  try { await navigator.share({ files: [f], title: courseName(selC) }); }
-  catch (e) { if (e.name !== 'AbortError') { download(f); hint('共有できなかったため、GPXを保存しました。'); } }
+  if (!(await shareFile(gpxFile(selC)))) hint('共有できなかったため、GPXを保存しました。');
 });
 $('gmap').addEventListener('click', () => {
   const c = selC; if (!c) return;
