@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WjQ+dSBfMKWADT0rMw08FTlzizG6zMJ1UUnrdAdkrWY=' https://cdn.jsdelivr.net/npm/leaflet@1.9.4/; style-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/leaflet@1.9.4/; img-src data: blob: https://cyberjapandata.gsi.go.jp https://tile.openstreetmap.org https://cdn.jsdelivr.net/npm/leaflet@1.9.4/; connect-src https://routing.openstreetmap.de; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uaj3yKs3dcl6/xYR2+SliiNnRVR7ylNQyybui2tD1Ek=' https://cdn.jsdelivr.net/npm/leaflet@1.9.4/; style-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/leaflet@1.9.4/; img-src data: blob: https://cyberjapandata.gsi.go.jp https://tile.openstreetmap.org https://cdn.jsdelivr.net/npm/leaflet@1.9.4/; connect-src https://routing.openstreetmap.de; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>周回コースメーカー</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
@@ -139,8 +139,9 @@ input[aria-invalid=true]{border-color:#ff8a8a}
     <p class="note">
       経路探索：<a href="https://routing.openstreetmap.de/" target="_blank" rel="noopener">FOSSGIS OSRM（徒歩）</a> ／
       地図：地理院タイル・OpenStreetMap。<br>
+      スタート地点などの位置データは保存せず、開くたびに初期化されます。<br>
       生成コースは歩行者向け道路データからの自動計算です。実際の通行可否・安全は現地で確認してください。<br>
-      <button id="clearData" class="link" type="button">このブラウザに保存した地点と設定を消去</button>
+      <button id="clearData" class="link" type="button">このブラウザに保存した設定を消去</button>
     </p>
   </aside>
 </div>
@@ -309,7 +310,6 @@ function restore(k, v) {
   else if (el.type === 'range') { const n = +v; if (Number.isFinite(n)) el.value = Math.min(+el.max, Math.max(+el.min, n)); }
   else if (v.length <= 8) el.value = v;
 }
-const validLL = a => Array.isArray(a) && a.length === 2 && a.every(Number.isFinite) && Math.abs(a[0]) <= 90 && Math.abs(a[1]) <= 180;
 
 const KEY = 'loopCourseMaker.v1';
 
@@ -341,7 +341,7 @@ function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try {
-      const o = { start: start && [start.lat, start.lng], zoom: map.getZoom() };
+      const o = {};  // 位置データ（スタート地点・地図の位置）は保存しない
       FIELDS.forEach(k => o[k] = $(k).value);
       o.avoid = $('avoid').checked;
       localStorage.setItem(KEY, JSON.stringify(o));
@@ -354,7 +354,8 @@ function load() {
     if (!s) return;
     FIELDS.forEach(k => restore(k, s[k]));
     if (typeof s.avoid === 'boolean') $('avoid').checked = s.avoid;
-    if (validLL(s.start)) { setStart(L.latLng(s.start[0], s.start[1])); map.setView(start, s.zoom || 15); }
+    // 以前の版で保存された位置データが残っていれば消去する
+    if ('start' in s || 'zoom' in s) { delete s.start; delete s.zoom; localStorage.setItem(KEY, JSON.stringify(s)); }
   } catch (e) {}
 }
 
@@ -375,7 +376,6 @@ function setStart(ll) {
   save();
 }
 map.on('click', e => { if (!busy) setStart(e.latlng); });
-map.on('zoomend', save);
 
 $('locate').addEventListener('click', () => {
   if (!navigator.geolocation) return msg('この環境では現在地を取得できません', true);
@@ -383,7 +383,7 @@ $('locate').addEventListener('click', () => {
   navigator.geolocation.getCurrentPosition(
     p => { setStart(L.latLng(p.coords.latitude, p.coords.longitude)); map.setView(start, 15); msg('現在地をスタートに設定しました'); },
     () => msg('現在地を取得できませんでした（位置情報の許可を確認してください）', true),
-    { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   );
 });
 

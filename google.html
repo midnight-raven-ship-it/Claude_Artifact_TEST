@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="script-src 'sha256-nXZobVp9vmqhJuu4S0ZoLct2vdx2qGGY3j5Hz7uZ2NE=' 'strict-dynamic' https: 'unsafe-eval' blob:; img-src 'self' https://*.googleapis.com https://*.gstatic.com *.google.com *.googleusercontent.com data: blob:; frame-src *.google.com; connect-src 'self' https://*.googleapis.com *.google.com https://*.gstatic.com data: blob:; font-src https://fonts.gstatic.com; style-src 'unsafe-inline' https://fonts.googleapis.com; worker-src blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="script-src 'sha256-L+o450+nqW2QdZpo+RgwB/fu2s+fvgmFNpmm4etihr4=' 'strict-dynamic' https: 'unsafe-eval' blob:; img-src 'self' https://*.googleapis.com https://*.gstatic.com *.google.com *.googleusercontent.com data: blob:; frame-src *.google.com; connect-src 'self' https://*.googleapis.com *.google.com https://*.gstatic.com data: blob:; font-src https://fonts.gstatic.com; style-src 'unsafe-inline' https://fonts.googleapis.com; worker-src blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>周回コースメーカー（Google マップ版）</title>
 <style>
@@ -129,9 +129,10 @@ input[aria-invalid=true]{border-color:#ff8a8a}
 
     <p class="note">
       地図・経路：Google Maps Platform（Maps JavaScript API ／ Routes API、徒歩モード）。<br>
+      スタート地点などの位置データは保存せず、開くたびに初期化されます。<br>
       生成コースは自動計算です。実際の通行可否・安全は現地で確認してください。<br>
       <button id="resetKey" class="link" type="button">APIキーを変更する</button> ／
-      <button id="clearData" class="link" type="button">保存した地点と設定を消去</button> ／
+      <button id="clearData" class="link" type="button">保存した設定を消去</button> ／
       <button id="clearKey" class="link" type="button">APIキーを削除</button>
     </p>
   </aside>
@@ -311,7 +312,6 @@ function restore(k, v) {
   else if (el.type === 'range') { const n = +v; if (Number.isFinite(n)) el.value = Math.min(+el.max, Math.max(+el.min, n)); }
   else if (v.length <= 8) el.value = v;
 }
-const validLL = a => Array.isArray(a) && a.length === 2 && a.every(Number.isFinite) && Math.abs(a[0]) <= 90 && Math.abs(a[1]) <= 180;
 
 const KEY = 'loopCourseMakerG.v1', APIKEY = 'loopCourseMakerG.apikey';
 const FIELDS = ['dist', 'dir', 'rot', 'shape', 'pace', 'count'];
@@ -365,11 +365,11 @@ async function init() {
       gestureHandling: 'greedy'
     });
     map.addListener('click', e => { if (!busy) setStart(e.latLng); });
-    map.addListener('zoom_changed', save);
     if (saved) {
       FIELDS.forEach(k => restore(k, saved[k]));
       if (typeof saved.avoid === 'boolean') $('avoid').checked = saved.avoid;
-      if (validLL(saved.start)) { setStart({ lat: saved.start[0], lng: saved.start[1] }); map.setCenter(start); map.setZoom(saved.zoom || 15); }
+      // 以前の版で保存された位置データが残っていれば消去する
+      if ('start' in saved || 'zoom' in saved) { delete saved.start; delete saved.zoom; store.set(KEY, JSON.stringify(saved)); }
     }
     syncLabels();
   } catch (e) {
@@ -383,7 +383,7 @@ let saveTimer = 0;
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    const o = { start: start && [start.lat, start.lng], zoom: map && map.getZoom() };
+    const o = {};  // 位置データ（スタート地点・地図の位置）は保存しない
     FIELDS.forEach(k => o[k] = $(k).value);
     o.avoid = $('avoid').checked;
     store.set(KEY, JSON.stringify(o));
@@ -414,7 +414,7 @@ $('locate').addEventListener('click', () => {
   navigator.geolocation.getCurrentPosition(
     p => { setStart({ lat: p.coords.latitude, lng: p.coords.longitude }); map.setCenter(start); map.setZoom(15); msg('現在地をスタートに設定しました'); },
     () => msg('現在地を取得できませんでした（位置情報の許可を確認してください）', true),
-    { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   );
 });
 
