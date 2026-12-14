@@ -20,3 +20,14 @@
 ## 注意
 
 生成コースは自動計算です。実際の通行可否・安全は現地で確認してください。
+
+## セキュリティ
+
+- **CSP（Content-Security-Policy）**：読み込めるスクリプト・画像・通信先を必要なものだけに制限しています。インラインスクリプトはハッシュで許可しているため、**HTML内のスクリプトを編集したら必ず `python3 tools/update_csp.py` を実行**してください（実行しないとアプリが動かなくなります）。
+- **SRI**：地図ライブラリ Leaflet は配信元（jsDelivr）での改ざんを検知できるよう、ハッシュ値を指定して読み込んでいます。
+- **XSS 対策**：サーバーからの文字列は `textContent` で表示し、GPX に書き込む文字はエスケープしています。
+- **保存データ**：スタート地点・設定・（Google 版は）APIキーはこのブラウザの localStorage にだけ保存されます。画面下の「保存した地点と設定を消去」「APIキーを削除」で消せます。
+- **Google Maps APIキー**：`*.github.io` は同じアカウントの全 Pages サイトで保存領域を共有するため、キーには必ず次の制限をかけてください。
+  - アプリケーションの制限：HTTPリファラー `https://midnight-raven-ship-it.github.io/Claude_Artifact_TEST/*`
+  - APIの制限：Maps JavaScript API と Routes API のみ
+  - Google Cloud で予算アラート・1日の上限（割り当て）を設定

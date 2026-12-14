@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WjQ+dSBfMKWADT0rMw08FTlzizG6zMJ1UUnrdAdkrWY=' https://cdn.jsdelivr.net/npm/leaflet@1.9.4/; style-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/leaflet@1.9.4/; img-src data: blob: https://cyberjapandata.gsi.go.jp https://tile.openstreetmap.org https://cdn.jsdelivr.net/npm/leaflet@1.9.4/; connect-src https://routing.openstreetmap.de; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <title>周回コースメーカー</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
 <style>
 :root{--ink:#f3f4f6;--sub:#9aa1ad;--bg:#16181d;--card:#20232a;--line:#2e323b;--ac:#ff5a1f}
 *{box-sizing:border-box;min-width:0}
@@ -45,6 +47,8 @@ button:disabled{opacity:.5;cursor:default}
 .wide{width:100%;margin-top:8px}
 .hint{font-size:12.5px;line-height:1.7;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0 0}
 .hint b{color:var(--ink)}
+input[aria-invalid=true]{border-color:#ff8a8a}
+.link{background:none;border:0;color:var(--sub);text-decoration:underline;min-height:32px;padding:0;font-size:12px}
 .note{font-size:11px;color:var(--sub);margin-top:18px;line-height:1.6}
 .note a{color:var(--sub)}
 .pin{background:var(--ac);color:#fff;border:3px solid #fff;border-radius:50%;display:grid;place-items:center;font:800 13px system-ui;box-shadow:0 2px 6px rgba(0,0,0,.4)}
@@ -135,12 +139,13 @@ button:disabled{opacity:.5;cursor:default}
     <p class="note">
       経路探索：<a href="https://routing.openstreetmap.de/" target="_blank" rel="noopener">FOSSGIS OSRM（徒歩）</a> ／
       地図：地理院タイル・OpenStreetMap。<br>
-      生成コースは歩行者向け道路データからの自動計算です。実際の通行可否・安全は現地で確認してください。
+      生成コースは歩行者向け道路データからの自動計算です。実際の通行可否・安全は現地で確認してください。<br>
+      <button id="clearData" class="link" type="button">このブラウザに保存した地点と設定を消去</button>
     </p>
   </aside>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
 <script>
 // ===== 周回コース生成の共通ロジック（地図ライブラリ非依存） =====
 // geo: { offset(p, dist, brg) -> p }  route: async (wps) -> {dist, path}
@@ -191,6 +196,8 @@ const LoopCore = (() => {
       }
       if (!avoid && it >= maxIt - 1) break;
       // 距離合わせ：2点目以降はセカント法、1点目は実測の迂回率から逆算（ひげを削った後の距離で計算）
+      // 半径を15%以上変えても距離がほぼ変わらない＝道がない場所。無駄な通信を続けず打ち切る
+      if (prev && Math.abs(r - prev.r) / r > 0.15 && Math.abs(res.dist - prev.dist) / D < 0.01) break;
       let nr = D / (unit * (res.dist / polyLen(r, n)));
       if (prev && Math.abs(res.dist - prev.dist) > 1) {
         const sc = prev.r + (D - prev.dist) * (r - prev.r) / (res.dist - prev.dist);
@@ -200,6 +207,9 @@ const LoopCore = (() => {
       r = Math.min(r * 2, Math.max(r * 0.5, nr));
     }
     best.calls = calls;
+    // 経路が成立していない（点しかない／目標の1/4未満）候補は失敗として扱う
+    if (!best.path || best.path.length < 2 || best.dist < D * 0.25)
+      throw Object.assign(new Error('この地点からは目標距離の周回コースを作れませんでした（行き止まり・水辺などの可能性）。ピンを大通り沿いに動かすか、距離を変えて試してください。'), { calls, user: true });
     return best;
   }
 
@@ -244,8 +254,10 @@ const LoopCore = (() => {
     }
     if (st.length === res.path.length) return res;
     const len = a => { let t = 0; for (let i = 1; i < a.length; i++) t += distFn(a[i - 1], a[i]); return t; };
-    const before = len(res.path);
-    return { ...res, path: st, dist: before ? res.dist * len(st) / before : res.dist, trimmed: true };
+    const before = len(res.path), after = len(st);
+    // 削ると半分以下になる＝ほぼ往復しかできない場所。経路が消えないよう元のまま返す
+    if (st.length < 2 || !before || after < before * 0.5) return res;
+    return { ...res, path: st, dist: res.dist * after / before, trimmed: true };
   }
 
   // 経路の後処理を1回だけ行う：総距離・往復区間率・1kmごとの地点・等間隔サンプル
@@ -268,7 +280,7 @@ const LoopCore = (() => {
   }
 
   // 同じ経由点の再計算を避けるキャッシュ（古いものから削除）
-  function makeCache(max = 300) {
+  function makeCache(max = 60) {
     const m = new Map();
     return {
       get: k => m.get(k),
@@ -288,6 +300,17 @@ if (typeof L === 'undefined') {
   throw new Error('Leaflet not loaded');
 }
 const COLORS = ['#ff5a1f', '#2f80ed', '#27ae60', '#a259ff', '#f2c94c'];
+const calib = LoopCore.makeCalib(), cache = LoopCore.makeCache();
+// 保存値の復元：選択肢にない値・範囲外の数値・長すぎる文字列は無視する
+function restore(k, v) {
+  if (v == null) return;
+  const el = $(k); v = String(v);
+  if (el.tagName === 'SELECT') { if ([...el.options].some(o => o.value === v)) el.value = v; }
+  else if (el.type === 'range') { const n = +v; if (Number.isFinite(n)) el.value = Math.min(+el.max, Math.max(+el.min, n)); }
+  else if (v.length <= 8) el.value = v;
+}
+const validLL = a => Array.isArray(a) && a.length === 2 && a.every(Number.isFinite) && Math.abs(a[0]) <= 90 && Math.abs(a[1]) <= 180;
+
 const KEY = 'loopCourseMaker.v1';
 
 // ---------- 地図（Canvas描画で長い経路も軽く） ----------
@@ -329,9 +352,9 @@ function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (!s) return;
-    FIELDS.forEach(k => { if (s[k] != null) $(k).value = s[k]; });
-    if (s.avoid != null) $('avoid').checked = s.avoid;
-    if (s.start) { setStart(L.latLng(s.start[0], s.start[1])); map.setView(start, s.zoom || 15); }
+    FIELDS.forEach(k => restore(k, s[k]));
+    if (typeof s.avoid === 'boolean') $('avoid').checked = s.avoid;
+    if (validLL(s.start)) { setStart(L.latLng(s.start[0], s.start[1])); map.setView(start, s.zoom || 15); }
   } catch (e) {}
 }
 
@@ -373,8 +396,10 @@ function syncLabels() {
 ['dist', 'count'].forEach(id => $(id).addEventListener('input', () => { syncLabels(); save(); }));
 ['dir', 'rot', 'shape', 'pace', 'avoid'].forEach(id => $(id).addEventListener('change', save));
 function paceSec() {
-  const m = /^(\d{1,2}):(\d{1,2})$/.exec($('pace').value.trim());
-  return m ? (+m[1]) * 60 + (+m[2]) : null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec($('pace').value.trim());
+  if (!m || +m[2] > 59) return null;
+  const sec = (+m[1]) * 60 + (+m[2]);
+  return sec > 0 ? sec : null;
 }
 function fmtTime(sec) {
   sec = Math.round(sec);
@@ -399,7 +424,6 @@ function fastDist(a, b) {
 }
 
 // ---------- 経路探索（キャッシュ・中断対応） ----------
-const calib = LoopCore.makeCalib(), cache = LoopCore.makeCache();
 let genId = 0, ctrl = null;
 async function route(wps) {
   const pts = [start, ...wps, start];
@@ -435,7 +459,7 @@ $('gen').addEventListener('click', async () => {
     ? (off => Array.from({ length: cnt }, (_, i) => (off + i * 360 / cnt) % 360))(Math.random() * 360)
     : [0, -35, 35, -70, 70].slice(0, cnt).map(s => (+dsel + s + 360) % 360);
   cands = []; selC = null; userPicked = false; routeLayer.clearLayers(); renderList(); $('acts').style.display = 'none';
-  let fails = 0, done = 0, calls = 0, lastErr = '';
+  let fails = 0, done = 0, calls = 0, lastErr = '', userErr = false;
   const t0 = performance.now();
   msg(`コース候補を計算中…（0 / ${dirs.length}）`);
   await LoopCore.generate({
@@ -454,12 +478,13 @@ $('gen').addEventListener('click', async () => {
       // 手動で選ぶまでは常に最上位の候補を表示（最初の1本のときだけ地図を合わせる）
       if (userPicked) select(selC, false); else select(cands[0], done === 1);
     },
-    onFail(e) { fails++; lastErr = e.message || String(e); console.warn(e); }
+    onFail(e) { fails++; lastErr = e.message || String(e); userErr = !!e.user; console.warn(e); }
   });
   if (my !== genId) return;
   busy = false; $('gen').textContent = 'コースを生成';
   const sec = ((performance.now() - t0) / 1000).toFixed(1);
-  if (!cands.length) msg('ルート検索サーバーに接続できませんでした（' + lastErr + '）。少し時間をおいて再実行してください。', true);
+  if (!cands.length && userErr) msg(lastErr, true);
+  else if (!cands.length) msg('ルート検索サーバーに接続できませんでした（' + lastErr + '）。少し時間をおいて再実行してください。', true);
   else msg(`${cands.length} 本のコースを生成しました（${sec}秒・経路計算 ${calls} 回${fails ? `・${fails} 本失敗` : ''}）。リストか線をタップで切り替え。`);
 });
 
@@ -478,7 +503,7 @@ function renderList() {
   const ps = paceSec();
   $('list').innerHTML = cands.map((c, i) => {
     const km = c.dist / 1000, pct = c.err * 100;
-    return `<li data-i="${i}" class="${c === selC ? 'on' : ''}">
+    return `<li data-i="${i}" tabindex="0" role="button" class="${c === selC ? 'on' : ''}">
       <span class="dot" style="background:${c.color}"></span>
       <span class="km">${km.toFixed(2)} km</span>
       <span class="meta">${dirName(c.dir)}方向 ・ 目標比 ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% ・ ${c.overlap < 0.01 ? '同じ道なし' : '重複区間 ' + (c.overlap * 100).toFixed(0) + '%'}${c.trimmed ? ' ・ 折り返し除去' : ''}${ps ? ' ・ 予想 ' + fmtTime(km * ps) : ''}</span>
@@ -486,7 +511,8 @@ function renderList() {
   }).join('');
 }
 $('list').addEventListener('click', e => { const li = e.target.closest('li'); if (li) { userPicked = true; select(cands[+li.dataset.i], true); } });
-$('pace').addEventListener('input', renderList);
+$('list').addEventListener('keydown', e => { const li = e.target.closest('li'); if (li && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); li.click(); } });
+$('pace').addEventListener('input', () => { $('pace').setAttribute('aria-invalid', paceSec() === null); renderList(); });
 
 function select(c, fit) {
   selC = c;
@@ -570,6 +596,7 @@ $('gmap').addEventListener('click', () => {
   window.open(`https://www.google.com/maps/dir/?api=1&origin=${s}&destination=${s}&travelmode=walking&waypoints=${encodeURIComponent(w)}`, '_blank', 'noopener');
 });
 
+$('clearData').addEventListener('click', () => { try { localStorage.removeItem(KEY); } catch (e) {} location.reload(); });
 load();
 syncLabels();
 }
